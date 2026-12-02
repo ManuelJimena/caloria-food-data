@@ -1,0 +1,17 @@
+{
+  "source": "AESAN",
+  "dataset": "Base de datos de alimentos y bebidas comercializados en Espana",
+  "release": "2022",
+  "data_collected_year": "2022",
+  "last_updated": "2025-07-29",
+  "url": "https://aesan.gob.es/dam/jcr:5f9691b8-10dc-4c23-9963-9b4e829308eb/BasedatosWeb.xlsx",
+  "file": "BasedatosWeb.xlsx",
+  "size_bytes": 12218665,
+  "sha256": "027fcd9022075e592b2292f9fd3b3bad35ed7c31d9412a76ac3e821547675cb2",
+  "retrieved_at": "2026-11-05",
+  "source_page": "https://aesan.gob.es/datos-abiertos/alimentos-y-bebidas",
+  "legal_page": "https://aesan.gob.es/aviso-legal",
+  "license_id": "AESAN-aviso-legal",
+  "license_terms": "Reutilizacion comercial y no comercial permitida (reproduccion, modificacion, distribucion y comunicacion), con tres condiciones: (1) no desnaturalizar el contenido; (2) citar la fuente; (3) mencionar la fecha de ultima actualizacion. Excluye logos, marcas y elementos graficos.",
+  "attribution_text": "Fuente: AESAN - Base de datos de alimentos y bebidas comercializados en Espana (datos de 2022). Ultima actualizacion del conjunto: 2025-07-29. https://aesan.gob.es/datos-abiertos/alimentos-y-bebidas"
+}

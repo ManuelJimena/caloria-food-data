@@ -1,0 +1,16 @@
+{
+  "source": "OFF",
+  "dataset": "Open Food Facts - products CSV (full dump)",
+  "release": "2026-11-30",
+  "url": "https://static.openfoodfacts.org/data/en.openfoodfacts.org.products.csv.gz",
+  "file": "en.openfoodfacts.org.products.csv.gz",
+  "size_bytes": 1546786108,
+  "size_mb": 1475.13,
+  "sha256": "22D3BF9AEDC7D1A350D22C4CDEA355F465F5EEFBF592F4136028465E042C5575",
+  "retrieved_at": "2026-12-01",
+  "format": "CSV, UTF-8, separador tabulador, gzip",
+  "license": "ODbL-1.0",
+  "license_note": "Base bajo ODbL; contenidos DbCL; imagenes CC BY-SA (no se cargan). Atribucion obligatoria. off_es.db es una base derivada ODbL (filtrada/normalizada): si se publica, debe ofrecerse bajo ODbL.",
+  "source_page": "https://world.openfoodfacts.org/data",
+  "remote_last_modified": "Mon, 30 Nov 2026 10:13:03 GMT"
+}
