@@ -1,9 +1,8 @@
 # CalorIA food databases: derivation method
 
 This repository documents and reproduces how the per-country food databases used by the
-CalorIA Android app are built. Those databases are **derived from Open Food Facts** and, for
-Spain, also contain data from **AESAN**. They are distributed under the
-**Open Database License (ODbL) 1.0**; this repository is the offer of the derivation method
+CalorIA Android app are built. Those databases are **derived from Open Food Facts only** and
+are distributed under the **Open Database License (ODbL) 1.0**; this repository is the offer of the derivation method
 required by section 4.6 of the ODbL. The databases themselves are published, unrestricted
 and free of charge, in the **Releases** of this repository (see "Download").
 
@@ -17,6 +16,12 @@ and free of charge, in the **Releases** of this repository (see "Download").
 | Open Food Facts, full CSV dump | `Last-Modified` 2026-11-30 (downloaded 2026-12-01), SHA-256 in the manifest | ODbL 1.0 (database), DbCL (contents). Images are not used | `manifests/off-2026-11-30.json` |
 | AESAN, "Base de datos de alimentos y bebidas comercializados en España" | Data from 2022, last update 2025-07-29, SHA-256 in the manifest | AESAN legal notice: reuse allowed citing the source and the date, without distorting the data | `manifests/aesan-2022.json` |
 
+**Since 2026-12-02 the Open Food Facts databases are not grouped with any other source**
+(at Open Food Facts' request). The AESAN data for Spain is a **separate national database**
+(`caloria_nat_es.db`) that ships inside the app under the AESAN legal notice; it is **not**
+part of the ODbL databases and is not published in the Releases. Earlier releases
+(`bases-2026-11-30`) merged AESAN into the Spain database and are superseded.
+
 AESAN attribution: *Fuente: AESAN – Base de datos de alimentos y bebidas comercializados en
 España (datos de 2022). Última actualización del conjunto: 2025-07-29.
 https://aesan.gob.es/datos-abiertos/alimentos-y-bebidas*
@@ -29,8 +34,8 @@ below reproduces them byte for byte from the same inputs (checked on 2026-12-02;
 
 ## Download
 
-Release `bases-2026-11-30`: one `caloria_food_<iso>.db.gz` per country (39 countries, SQLite,
-gzip), `SHA256SUMS` and the cleaning report. Licence: ODbL 1.0. Each database carries its
+Release `bases-2026-11-30-v3`: one `caloria_food_<iso>.db.gz` per country (39 countries, SQLite,
+gzip, Open Food Facts data only), `SHA256SUMS` and the cleaning report. Licence: ODbL 1.0. Each database carries its
 licence, attribution and versions in the `meta` table.
 
 ## Layout expected by the ETL
@@ -59,23 +64,23 @@ stay in `db/_rebuild/`: pass that folder to `componer_bases.py --etl-db`.
      limits, FTS5 index and a `meta` table with the ODbL licence.
    - `load_aesan.py` + `export_caloria.py` build the AESAN flat table (`caloria_food.db`).
    - `rebuild.py` runs everything with checks (`check_flat.py`, `compare_flat.py`, tests).
-2. **Composition** (`caloria/componer_bases.py`): each country = its OFF flat table; Spain =
-   the OFF flat table plus AESAN, with **AESAN taking priority** on shared barcodes. Sets the
-   country name in Spanish and removes the `usage` note ("internal use"), written before the
-   decision to distribute the databases under the ODbL. In Spain, `meta_note` explains that some
-   counters inherited from the OFF table describe only the OFF rows.
+2. **Composition** (`caloria/componer_bases.py`): each country = its OFF flat table, never
+   merged with other sources. Sets the country name in Spanish and removes the `usage` note
+   ("internal use"), written before the decision to distribute the databases under the ODbL.
+   It also writes the separate Spanish national database `caloria_nat_es.db` (AESAN only).
 3. **Cleaning** (`caloria/limpiar_bases.py`): no row is deleted. Computes missing kcal from
    macros (Atwater), converts values stored in kJ, marks each row with `quality`
    (`ok`, `corregido`, `dudoso`, `sin_datos`), keeps the original kcal in
-   `calories_original`, sets `source` per row (`AESAN` or `OFF`) and writes licence,
-   attribution and versions in `meta`. Report: `reports/limpieza_2026-12-02.md`.
+   `calories_original`, sets `source` (`OFF`, or `AESAN` in the national database) and writes
+   licence, attribution and versions in `meta` (`clean_version` 3). Report:
+   `reports/limpieza_2026-12-02.md`.
 
 ```
 python -I etl/rebuild.py ...                      # see etl/REGENERAR.md
 python -I caloria/componer_bases.py --etl-db <etl>/db --salida <dir>
 python -I caloria/limpiar_bases.py --entrada <dir> --salida <out> \
     --off-manifest manifests/off-2026-11-30.json \
-    --aesan-db <etl>/db/caloria_food.db --aesan-manifest manifests/aesan-2022.json
+    --aesan-manifest manifests/aesan-2022.json
 ```
 
 Note: some ETL comments describe the OFF flat tables as "internal use". They were written
@@ -84,23 +89,26 @@ is unchanged.
 
 ## Licences
 
-- **Databases** produced by this method: **ODbL 1.0**. Individual contents from Open Food
-  Facts: DbCL 1.0. AESAN data: AESAN legal notice (cite source and date).
+- **Databases** `caloria_food_<iso>.db` produced by this method: **ODbL 1.0**. Individual contents
+  from Open Food Facts: DbCL 1.0.
+- **National database** `caloria_nat_es.db` (AESAN only, inside the app): AESAN legal notice
+  (cite source and date, do not distort the data, no endorsement implied). Not ODbL.
 - **Code** in this repository: MIT (see `LICENSE`).
 
 AESAN data is processed (text case of names and brands, kcal computed from macros or converted
-from kJ) and, in shared barcodes, replaces the Open Food Facts row; the attribution in each
-database and in the app says so.
+from kJ); the attribution in its database and in the app says so. The app searches AESAN first
+and, only when it has no results, the Open Food Facts database.
 
 ---
 
 ## Resumen en español
 
 Este repositorio documenta y reproduce cómo se generan las bases de alimentos por país de la
-app CalorIA. Las bases **derivan de Open Food Facts** (volcado del 30/11/2026) y, en España,
-incluyen datos de **AESAN** (datos de 2022, actualizados el 29/07/2025). Se distribuyen bajo la
-**ODbL 1.0**; este repositorio es la oferta del método de obtención que exige su apartado 4.6.
-El proceso tiene tres pasos: la ETL (`etl/`), la composición por país con prioridad de AESAN
-en España (`caloria/componer_bases.py`) y la limpieza sin borrar filas
+app CalorIA. Las bases **derivan solo de Open Food Facts** (volcado del 30/11/2026) y se
+distribuyen bajo la **ODbL 1.0**; desde el 02/12/2026 no se agrupan con otras fuentes, a petición
+de Open Food Facts. Los datos de **AESAN** (España, datos de 2022) van en una base nacional
+aparte (`caloria_nat_es.db`), dentro de la app y con el aviso legal de AESAN, fuera de la ODbL; este repositorio es la oferta del método de obtención que exige su apartado 4.6.
+El proceso tiene tres pasos: la ETL (`etl/`), la composición por país sin mezclar fuentes
+(`caloria/componer_bases.py`) y la limpieza sin borrar filas
 (`caloria/limpiar_bases.py`). Las bases se pueden descargar en las *Releases* del repositorio.
 El código está bajo licencia MIT; las bases, bajo la ODbL 1.0.

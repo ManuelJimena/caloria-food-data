@@ -13,6 +13,9 @@ limpieza). BBDD/CalorIA_original guarda las bases tal como llegaron (copia de se
   'ok' · 'corregido' (reparada por A) · 'dudoso' (datos incoherentes) · 'sin_datos' (sin kcal).
 * Corrige meta.market_country (las tildes llegaron como «?») y añade meta.clean_version y clean_date.
 * Escribe informe.md e informe.csv con los recuentos por país.
+* v3 (02/12/2026, respuesta de Open Food Facts: su base no puede ir agrupada con otras): España se separa en
+  'caloria_food_es.db' (solo OFF, ODbL) y 'caloria_nat_es.db' (solo AESAN, aviso legal de AESAN). Las bases
+  nacionales ('caloria_nat_<cc>.db') llevan en 'meta' su propia fuente, licencia y atribución, sin ODbL.
 * v2 (02/12/2026, opción A de D-0009, cumplir la ODbL): restaura la procedencia real. Columna 'source'
   por fila ('AESAN' u 'OFF'; en España, AESAN si el código está en caloria_food.db de la ETL, que tuvo
   prioridad en la unión) y en 'meta': source, license (ODbL-1.0), license_url, attribution (OFF),
@@ -22,7 +25,7 @@ limpieza). BBDD/CalorIA_original guarda las bases tal como llegaron (copia de se
 
 Uso (desde la raíz del repo; solo biblioteca estándar):
     python -I tools/bases/limpiar_bases.py --off-manifest <BBDD>/data/raw/off/<fecha>/manifest.json
-        --aesan-db <BBDD>/db/caloria_food.db --aesan-manifest <BBDD>/data/raw/aesan/2022/manifest.json
+        --aesan-manifest <BBDD>/data/raw/aesan/2022/manifest.json
         --entrada <salida de componer_bases.py> [--salida BBDD/CalorIA] [--paises es,ar] [--forzar]
 (--forzar rehace las BD que ya existan en la salida.)
 """
@@ -36,7 +39,7 @@ import shutil
 import sqlite3
 import sys
 
-CLEAN_VERSION = "2"
+CLEAN_VERSION = "3"
 
 OFF_ATTRIBUTION = "Contains data from Open Food Facts, available under the Open Database License (ODbL)."
 ODBL_URL = "https://opendatacommons.org/licenses/odbl/1-0/"
@@ -45,6 +48,7 @@ METHOD_URL = "https://github.com/ManuelJimena/caloria-food-data"
 # El manifest de AESAN de la ETL escribe sin tildes; la cita se muestra con la ortografía correcta.
 AESAN_FIXES = (("Espana", "España"), ("Ultima actualizacion", "Última actualización"))
 AESAN_PROCESSED = " Datos procesados por CalorIA (mayúsculas, kcal calculadas o convertidas de kJ): ver el método."
+AESAN_LEGAL_URL = "https://www.aesan.gob.es/aviso-legal"
 
 # Nombre del país (en español) por código ISO; corrige los «?» de market_country.
 COUNTRY_NAMES = {
@@ -58,7 +62,7 @@ COUNTRY_NAMES = {
     "th": "Tailandia", "tr": "Turquía", "us": "Estados Unidos", "za": "Sudáfrica",
 }
 
-DB_PATTERN = re.compile(r"^caloria_food_([a-z]{2})\.db$")
+DB_PATTERN = re.compile(r"^caloria_(food|nat)_([a-z]{2})\.db$")
 
 # Atwater con los tres macros (solo se usa cuando los tres existen).
 ATWATER = "(4 * proteinPer100g + 4 * carbsPer100g + 9 * fatPer100g)"
@@ -87,17 +91,15 @@ IMPLAUSIBLE = (
 QUALITIES = ("ok", "corregido", "dudoso", "sin_datos")
 
 
-def clean_db(path, cc, today, prov):
-    """Limpia la BD de 'path' (ya copiada) y devuelve un dict con los recuentos."""
+def clean_db(path, cc, today, prov, national=False):
+    """Limpia la BD de 'path' (ya copiada) y devuelve un dict con los recuentos. [national]: base nacional
+    aparte (AESAN en España), sin datos ni licencia de Open Food Facts."""
     con = sqlite3.connect(path, isolation_level=None)
     try:
         cols = {row[1] for row in con.execute("PRAGMA table_info(food)")}
         if "quality" in cols:
             raise RuntimeError("la BD de entrada ya tiene la columna quality (¿ya estaba limpia?)")
-        stats = {"pais": cc, "filas": con.execute("SELECT count(*) FROM food").fetchone()[0]}
-        if cc == "es":
-            # Solo se lee (SELECT); la ETL no se modifica.
-            con.execute("ATTACH DATABASE ? AS aesan", (prov["aesan_db"],))
+        stats = {"pais": cc + (" (nacional)" if national else ""), "filas": con.execute("SELECT count(*) FROM food").fetchone()[0]}
 
         con.execute("BEGIN")
         con.execute("ALTER TABLE food ADD COLUMN quality TEXT NOT NULL DEFAULT 'ok'")
@@ -133,29 +135,33 @@ def clean_db(path, cc, today, prov):
             con.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('market_country', ?)", (name,))
         else:
             stats["aviso"] = f"market_country «{row[0]}» no encaja con «{name}»; sin cambios"
-        # v2: procedencia y licencia reales (ODbL). En España, AESAN por código (la unión dio prioridad a AESAN).
-        if cc == "es":
-            con.execute("UPDATE food SET source = CASE WHEN code IN (SELECT code FROM aesan.food) THEN 'AESAN' ELSE 'OFF' END")
+        # Procedencia y licencia reales: cada fichero tiene UNA sola fuente (v3).
+        if national:
+            con.execute("UPDATE food SET source = 'AESAN'")
+            meta_v2 = {
+                "source": "AESAN",
+                "license": "AESAN-aviso-legal",
+                "license_url": AESAN_LEGAL_URL,
+                "attribution": prov["aesan_attribution"],
+                "method_url": METHOD_URL,
+            }
         else:
             con.execute("UPDATE food SET source = 'OFF'")
-        stats["filas_aesan"] = con.execute("SELECT count(*) FROM food WHERE source = 'AESAN'").fetchone()[0]
-        meta_v2 = {
-            "source": "AESAN + Open Food Facts" if cc == "es" else "Open Food Facts",
-            "license": "ODbL-1.0",
-            "license_url": ODBL_URL,
-            "attribution": OFF_ATTRIBUTION,
-            "derived_from": "Open Food Facts, volcado %s (%s)" % (prov["off_release"], prov["off_url"]),
-            "method_url": METHOD_URL,
-        }
-        if cc == "es":
-            meta_v2["attribution_aesan"] = prov["aesan_attribution"]
+            meta_v2 = {
+                "source": "Open Food Facts",
+                "license": "ODbL-1.0",
+                "license_url": ODBL_URL,
+                "attribution": OFF_ATTRIBUTION,
+                "derived_from": "Open Food Facts, volcado %s (%s)" % (prov["off_release"], prov["off_url"]),
+                "method_url": METHOD_URL,
+            }
+        # Claves de la versión 2 que ya no corresponden (la unión de España).
+        con.execute("DELETE FROM meta WHERE key IN ('attribution_aesan', 'meta_note', 'usage')")
         for k, v in meta_v2.items():
             con.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", (k, v))
         con.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('clean_version', ?)", (CLEAN_VERSION,))
         con.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('clean_date', ?)", (today,))
         con.execute("COMMIT")
-        if cc == "es":
-            con.execute("DETACH DATABASE aesan")
 
         for q in QUALITIES:
             stats[q] = con.execute("SELECT count(*) FROM food WHERE quality = ?", (q,)).fetchone()[0]
@@ -207,7 +213,6 @@ def main(argv=None):
                     help="salida de componer_bases.py (BBDD/CalorIA_original son las bases tal como llegaron)")
     ap.add_argument("--salida", default="BBDD/CalorIA")
     ap.add_argument("--off-manifest", required=True, help="manifest.json del volcado de OFF (ETL de BBDD)")
-    ap.add_argument("--aesan-db", help="caloria_food.db de la ETL (solo AESAN); obligatorio si se procesa es")
     ap.add_argument("--aesan-manifest", help="manifest.json de AESAN (ETL de BBDD); obligatorio si se procesa es")
     ap.add_argument("--paises", help="lista separada por comas (por defecto, todos)")
     ap.add_argument("--forzar", action="store_true", help="sobrescribe las BD que ya existan en --salida")
@@ -217,8 +222,8 @@ def main(argv=None):
     if src_dir == out_dir:
         sys.exit("--salida debe ser distinta de --entrada (los originales no se tocan)")
     wanted = {p.strip().lower() for p in args.paises.split(",")} if args.paises else None
-    dbs = sorted((m.group(1), name) for name in os.listdir(src_dir) if (m := DB_PATTERN.match(name)))
-    dbs = [(cc, name) for cc, name in dbs if wanted is None or cc in wanted]
+    dbs = sorted((m.group(2), m.group(1) == "nat", name) for name in os.listdir(src_dir) if (m := DB_PATTERN.match(name)))
+    dbs = [(cc, nat, name) for cc, nat, name in dbs if wanted is None or cc in wanted]
     if not dbs:
         sys.exit("no hay BD que procesar")
     os.makedirs(out_dir, exist_ok=True)
@@ -226,10 +231,9 @@ def main(argv=None):
     with open(args.off_manifest, encoding="utf-8") as f:
         off_m = json.load(f)
     prov = {"off_release": off_m["release"], "off_url": off_m.get("url", "")}
-    if any(cc == "es" for cc, _ in dbs):
-        if not (args.aesan_db and args.aesan_manifest):
-            sys.exit("España necesita --aesan-db y --aesan-manifest (procedencia AESAN)")
-        prov["aesan_db"] = os.path.abspath(args.aesan_db)
+    if any(nat for _, nat, _ in dbs):
+        if not args.aesan_manifest:
+            sys.exit("La base nacional de España necesita --aesan-manifest (procedencia AESAN)")
         with open(args.aesan_manifest, encoding="utf-8") as f:
             text = json.load(f)["attribution_text"]
         for wrong, right in AESAN_FIXES:
@@ -237,7 +241,7 @@ def main(argv=None):
         prov["aesan_attribution"] = text + AESAN_PROCESSED
 
     rows, failed = [], []
-    for cc, name in dbs:
+    for cc, nat, name in dbs:
         target = os.path.join(out_dir, name)
         if os.path.exists(target) and not args.forzar:
             print(f"{cc}: ya existe {target}; usa --forzar para rehacerla", flush=True)
@@ -246,7 +250,7 @@ def main(argv=None):
         tmp = target + ".tmp"
         try:
             shutil.copyfile(os.path.join(src_dir, name), tmp)
-            stats = clean_db(tmp, cc, today, prov)
+            stats = clean_db(tmp, cc, today, prov, national=nat)
             os.replace(tmp, target)
             rows.append(stats)
             print(f"{cc}: {stats['filas']} filas · ok {stats['ok']} · corregido {stats['corregido']} · "
