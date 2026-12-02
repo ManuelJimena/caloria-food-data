@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+import unicodedata
 from decimal import Decimal, InvalidOperation
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -29,18 +30,81 @@ import xlsx_reader  # noqa: E402
 
 BATCH = 20000
 
-# Indices de columna (0-based) confirmados en profile_aesan.py
-COL_CATEGORIA = 1
-COL_SUBCATEGORIA = 3
-COL_ANO = 4
-COL_EAN = 7
-COL_NOMBRE = 8
-COL_FABRICANTE = 9
-COL_MARCA = 10
-COL_SUBMARCA = 11
-COL_DENOMINACION = 12
-COL_INGREDIENTES = 13
-COL_PORCION = 14
+# Columnas por NOMBRE de cabecera, no por posicion (02/12/2026). AESAN publica dos formatos:
+#   * hasta el 2025-07-29: hoja 0 'Tabla1', cabecera en la fila 1, 31 columnas ('Nombrecomercial',
+#     'EnergiaKC', 'Fibra'...). Es el fichero de data/raw/aesan/2022 (SHA-256 027fcd90...).
+#   * desde el 2026-12-01: una sola hoja 'DATOS', titulo en la fila 1 y cabecera en la 2, 19 columnas
+#     ('Nombre comercial', 'Energia (kCal/ 100g o 100 ml)'...). Sin fabricante, submarca, porcion ni fibra.
+# Cada campo admite el nombre de los dos formatos (normalizado: sin tildes, minusculas, solo letras
+# y cifras). 'exact' exige igualdad; 'prefix' admite sufijos de unidades.
+FIELD_HEADERS = {
+    "categoria":     {"exact": ["categoria"]},
+    "subcategoria":  {"exact": ["subcategoria"]},
+    "ano":           {"exact": ["ano"]},
+    "ean":           {"exact": ["ean"]},
+    "nombre":        {"exact": ["nombrecomercial"]},
+    "fabricante":    {"exact": ["fabricante"]},
+    "marca":         {"exact": ["marca"]},
+    "submarca":      {"exact": ["submarca"]},
+    "denominacion":  {"exact": ["denominacionlegal"]},
+    "ingredientes":  {"exact": ["ingredientes", "listadeingredientes"]},
+    "porcion":       {"exact": ["tamanoporcion"]},
+}
+# Nutrientes: codigo de nutrients.AESAN_COLUMNS -> cabeceras aceptadas.
+NUTRIENT_HEADERS = {
+    "energy_kj":              {"exact": ["energiakj"], "prefix": ["energiakj"]},
+    "energy_kcal":            {"exact": ["energiakc"], "prefix": ["energiakcal"]},
+    "fat":                    {"exact": ["grasas"], "prefix": ["grasatotal"]},
+    "saturated_fat":          {"exact": ["grasassat"], "prefix": ["acidosgrasossaturados"]},
+    "carbohydrate_available": {"exact": ["carbohidratos"], "prefix": ["hidratosdecarbono"]},
+    "sugars":                 {"exact": ["azucares"], "prefix": ["azucaresg"]},
+    "protein":                {"exact": ["proteinas"], "prefix": ["proteinasg"]},
+    "salt":                   {"exact": ["sal"], "prefix": ["salg"]},
+    "fiber":                  {"exact": ["fibra"], "prefix": ["fibrag"]},
+}
+REQUIRED = ("ean", "nombre", "marca")
+HEADER_SCAN_ROWS = 10
+
+
+def norm_header(text):
+    """'Energía \n(kCal/ 100g ó 100 ml)' -> 'energiakcal100go100ml'."""
+    s = unicodedata.normalize("NFKD", str(text or ""))
+    s = "".join(c for c in s if not unicodedata.combining(c)).lower()
+    return "".join(c for c in s if c.isalnum())
+
+
+def _match(spec, h):
+    return h in spec.get("exact", []) or any(h.startswith(p) for p in spec.get("prefix", []))
+
+
+def locate_columns(path):
+    """Busca la hoja y la fila de cabecera (la que tiene una celda 'EAN') y devuelve
+    (indice_hoja, indice_fila_cabecera, columnas, nutrientes). Aborta si no la encuentra o si
+    faltan columnas obligatorias."""
+    for si, sheet in enumerate(xlsx_reader.sheet_names(path)):
+        for ri, row in enumerate(xlsx_reader.iter_rows(path, si)):
+            if ri >= HEADER_SCAN_ROWS:
+                break
+            heads = [norm_header(c) for c in row]
+            if "ean" not in heads:
+                continue
+            cols, nutr = {}, {}
+            for idx, h in enumerate(heads):
+                if not h:
+                    continue
+                for field, spec in FIELD_HEADERS.items():
+                    if field not in cols and _match(spec, h):
+                        cols[field] = idx
+                for code, spec in NUTRIENT_HEADERS.items():
+                    if code not in nutr and _match(spec, h):
+                        nutr[code] = idx
+            missing = [f for f in REQUIRED if f not in cols]
+            if missing:
+                sys.exit(f"ABORTADO: la hoja '{sheet}' de {path} no tiene las columnas {missing}.")
+            if "energy_kcal" not in nutr:
+                sys.exit(f"ABORTADO: la hoja '{sheet}' de {path} no tiene la columna de kcal.")
+            return si, ri, cols, nutr
+    sys.exit(f"ABORTADO: no se encontro una cabecera con 'EAN' en {path}.")
 
 
 def ean_to_str(val):
@@ -145,10 +209,21 @@ def main():
     assert_rows = []
     nutr_buf = []
 
-    rows = xlsx_reader.iter_rows(args.xlsx, 0)
-    next(rows)  # cabecera
+    sheet_idx, header_idx, cols, nutr_cols = locate_columns(args.xlsx)
+    units = {code: unit for code, unit in nutrients.AESAN_COLUMNS.values()}
+    nutr_by_idx = {idx: (code, units[code]) for code, idx in nutr_cols.items()}
+    absent = sorted(set(FIELD_HEADERS) - set(cols)) + sorted(set(NUTRIENT_HEADERS) - set(nutr_cols))
+    print(f"AESAN: hoja {sheet_idx}, cabecera en la fila {header_idx + 1}; columnas ausentes: {absent or 'ninguna'}")
+
+    def col(row, field):
+        idx = cols.get(field)
+        return None if idx is None else cell(row, idx)
+
+    rows = xlsx_reader.iter_rows(args.xlsx, sheet_idx)
+    for _ in range(header_idx + 1):
+        next(rows)  # titulo (si lo hay) y cabecera
     for row in rows:
-        ean_raw = ean_to_str(row[COL_EAN] if COL_EAN < len(row) else None)
+        ean_raw = ean_to_str(row[cols["ean"]] if cols["ean"] < len(row) else None)
         if not ean_raw:
             continue
         n += 1
@@ -157,16 +232,16 @@ def main():
         gscheme = gn.scheme
         cksum = (1 if gn.checksum_valid else 0) if gn.checksum_valid is not None else None
 
-        name = cell(row, COL_NOMBRE) or cell(row, COL_DENOMINACION)
-        brand = cell(row, COL_MARCA) or cell(row, COL_FABRICANTE)
-        fabricante = cell(row, COL_FABRICANTE)
-        ingredientes = cell(row, COL_INGREDIENTES)
-        denominacion = cell(row, COL_DENOMINACION)
-        submarca = cell(row, COL_SUBMARCA)
-        porcion = cell(row, COL_PORCION)
-        categoria = cell(row, COL_CATEGORIA)
-        subcategoria = cell(row, COL_SUBCATEGORIA)
-        ano = cell(row, COL_ANO)
+        name = col(row, "nombre") or col(row, "denominacion")
+        brand = col(row, "marca") or col(row, "fabricante")
+        fabricante = col(row, "fabricante")
+        ingredientes = col(row, "ingredientes")
+        denominacion = col(row, "denominacion")
+        submarca = col(row, "submarca")
+        porcion = col(row, "porcion")
+        categoria = col(row, "categoria")
+        subcategoria = col(row, "subcategoria")
+        ano = col(row, "ano")
 
         # EAN identico ya cargado: se omite (UNIQUE source_id+native_id+version).
         if cur.execute(
@@ -234,7 +309,7 @@ def main():
             assert_rows.append((pid, "category", "es", categoria, categoria, sr_id, win))
 
         # Nutrientes (base per 100 g o 100 ml segun producto; Reglamento UE 1169/2011).
-        for col_idx, (code, unit) in nutrients.AESAN_COLUMNS.items():
+        for col_idx, (code, unit) in nutr_by_idx.items():
             amount = to_float(row[col_idx] if col_idx < len(row) else None)
             if amount is None:
                 continue
